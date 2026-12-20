@@ -11,6 +11,8 @@ public enum Action: Equatable {
     case expand
     case collapse
     case openThread(String)
+    /// Drop an attention item (question, plan, waiting) without answering it.
+    case dismiss(String)
     case passThrough
     case none
 }
@@ -34,7 +36,7 @@ public struct KeyRouter {
             return .openThread(thread(for: pending))
         case .optDelete:
             if case let .permission(request) = pending { return .deny(request.id) }
-            return .none
+            return .dismiss(thread(for: pending))
         case .escape:
             if expanded, case let .permission(request) = pending { return .deny(request.id) }
             return .passThrough

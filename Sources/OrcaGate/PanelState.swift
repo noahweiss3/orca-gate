@@ -1,7 +1,7 @@
 import Foundation
 
-/// Everything the panel needs to draw, as plain values. The view layer
-/// (PanelView.swift) is a placeholder that a later design pass replaces.
+/// Everything the panel needs to draw, as plain values. The view layer lives in
+/// PanelView.swift and the Panel*.swift helpers.
 struct PanelState: Equatable {
     enum Kind: Equatable {
         case permission
@@ -20,10 +20,25 @@ struct PanelState: Equatable {
     var count: Int
     var expanded: Bool
     var hints: [Hint]
+    /// Working directory of the request, shown in the expanded header.
+    var cwd: String = ""
+    /// When the item first appeared, for the "now / 12s / 2m" label.
+    var since: Date?
+    /// The rest of the queue in order, drawn as slivers behind the front card.
+    var queued: [Peek] = []
 
     struct Hint: Equatable {
         var keys: String
         var label: String
+    }
+
+    /// One queued item behind the front card.
+    struct Peek: Equatable {
+        var kind: Kind
+        var provider: String
+        var host: String
+        var tool: String
+        var summary: String
     }
 }
 

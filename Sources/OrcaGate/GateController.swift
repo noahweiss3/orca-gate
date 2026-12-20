@@ -18,6 +18,7 @@ final class GateController: OrcaPollerDelegate {
         let isPermission: Bool
         let summary: String
         let detail: String
+        let created = Date()
     }
 
     private(set) var queue = ApprovalQueue()
@@ -26,6 +27,15 @@ final class GateController: OrcaPollerDelegate {
     private var pollerItems: [UUID: PollerItem] = [:]
     private var answering: Set<UUID> = []
     private var lastCurrentID: UUID?
+    /// Dismissed attention items: Orca session id to the agent's `updatedAt` at the time.
+    /// The item stays hidden until `updatedAt` changes or the agent stops waiting.
+    private var dismissed: [String: String] = [:]
+    /// Terminal permission prompts closed from the panel: agent key to prompt summary.
+    /// Hidden until that terminal shows a different prompt or the agent stops waiting.
+    private var closedScreenPrompts: [String: String] = [:]
+    /// Agents whose hook request was handed back to the native prompt from the panel.
+    /// Their screen-read permission prompts stay hidden until the agent stops waiting.
+    private var releasedToNative: Set<String> = []
     private(set) var pausedUntil: Date?
 
     let poller: OrcaPoller
@@ -180,6 +190,9 @@ final class GateController: OrcaPollerDelegate {
     }
 
     func poller(_ poller: OrcaPoller, agentDoneWaiting agent: TrackedAgent) {
+        dismissed[agent.agent.orcaSessionId] = nil
+        closedScreenPrompts[agent.key] = nil
+        releasedToNative.remove(agent.key)
         for (id, item) in pollerItems where item.agentKey == agent.key {
             removePollerItem(id)
         }
@@ -194,6 +207,11 @@ final class GateController: OrcaPollerDelegate {
         guard !isPaused, !hooks.values.contains(where: { $0.ownerKey == agent.key }) else { return }
         switch prompt {
         case let .permission(summary, _, _):
+            if releasedToNative.contains(agent.key) { return }
+            if let closed = closedScreenPrompts[agent.key] {
+                if closed == summary { return }
+                closedScreenPrompts[agent.key] = nil
+            }
             if pollerItems.values.contains(where: { $0.agentKey == agent.key && $0.isPermission && $0.summary == summary }) {
                 return
             }
@@ -218,6 +236,11 @@ final class GateController: OrcaPollerDelegate {
     }
 
     private func addAttention(for agent: TrackedAgent, prompt: String, detail: String) {
+        let session = agent.agent.orcaSessionId
+        if let stamp = dismissed[session] {
+            if stamp == (agent.agent.updatedAt ?? "") { return }
+            dismissed[session] = nil
+        }
         if let existing = pollerItems.first(where: { $0.value.agentKey == agent.key }),
            !existing.value.isPermission, existing.value.summary == prompt {
             return
@@ -248,6 +271,7 @@ final class GateController: OrcaPollerDelegate {
         case .expand: router.expanded = true
         case .collapse: router.expanded = false
         case .openThread: openCurrent()
+        case let .dismiss(session): dismiss(session: session)
         case .passThrough, .none: break
         }
         refresh()
@@ -258,6 +282,39 @@ final class GateController: OrcaPollerDelegate {
         for _ in 0..<pendingCount {
             if let current = queue.current, Self.id(of: current) == id { break }
             queue.next()
+        }
+        refresh()
+    }
+
+    /// Drops an attention item without answering; it returns only when the agent changes.
+    private func dismiss(session: String) {
+        guard let agent = queue.removeAttention(sessionID: session) else { return }
+        let tracked = poller.agent(withID: agent.id)
+        dismissed[session] = tracked?.agent.updatedAt ?? agent.updatedAt ?? ""
+        pollerItems[agent.id] = nil
+        Log.info("dismissed attention item: \(agent.provider.rawValue) \(agent.title)")
+    }
+
+    /// The panel's close button. Attention items are dismissed; hook permissions are
+    /// released with `{}` so the agent's own prompt decides (as for headless requests);
+    /// terminal permissions are hidden until that terminal shows a different prompt.
+    func closeCurrent() {
+        guard let current = queue.current else { return }
+        switch current {
+        case let .attention(agent, _):
+            dismiss(session: agent.orcaSessionId)
+        case let .permission(request):
+            if let hook = hooks[request.id] {
+                if let owner = hook.ownerKey { releasedToNative.insert(owner) }
+                Log.info("closed from panel; released hook to native prompt: \(request.tool) \(request.summary)")
+                release(request.id)
+            } else if let item = pollerItems[request.id] {
+                closedScreenPrompts[item.agentKey] = item.summary
+                Log.info("closed terminal permission from panel: \(item.summary)")
+                removePollerItem(request.id)
+            } else {
+                queue.remove(id: request.id)
+            }
         }
         refresh()
     }
@@ -353,7 +410,7 @@ final class GateController: OrcaPollerDelegate {
         if case .permission = item { isPermission = true } else { isPermission = false }
         var hints: [PanelState.Hint] = isPermission
             ? [.init(keys: "⌥↩", label: "Approve"), .init(keys: "⌥⌫", label: "Deny")]
-            : [.init(keys: "⌥↩", label: "Open")]
+            : [.init(keys: "⌥↩", label: "Open"), .init(keys: "⌥⌫", label: "Dismiss")]
         if pendingCount > 1 { hints.append(.init(keys: "⌥⇥", label: "Next")) }
         hints.append(router.expanded ? .init(keys: "⌥↑", label: "Less") : .init(keys: "⌥↓", label: "Details"))
         hints.append(.init(keys: "⌥O", label: "Open thread"))
@@ -369,7 +426,9 @@ final class GateController: OrcaPollerDelegate {
                 kind: .permission, provider: request.provider.rawValue, workspace: workspace,
                 host: poller.hostName(for: tracked?.environment ?? environment(of: request)),
                 title: tracked?.agent.title ?? "", tool: request.tool, summary: request.summary,
-                detail: detail, count: pendingCount, expanded: router.expanded, hints: hints
+                detail: detail, count: pendingCount, expanded: router.expanded, hints: hints,
+                cwd: request.cwd, since: hooks[request.id]?.arrival ?? pollerItems[request.id]?.created,
+                queued: pendingItems.dropFirst().map(peek(for:))
             )
         case let .attention(agent, prompt):
             let tracked = poller.agent(withID: agent.id)
@@ -377,8 +436,23 @@ final class GateController: OrcaPollerDelegate {
                 kind: .attention, provider: agent.provider.rawValue, workspace: agent.workspace ?? "",
                 host: poller.hostName(for: tracked?.environment), title: agent.title, tool: "",
                 summary: prompt, detail: pollerItems[agent.id]?.detail ?? prompt,
-                count: pendingCount, expanded: router.expanded, hints: hints
+                count: pendingCount, expanded: router.expanded, hints: hints,
+                cwd: tracked?.record.worktreePath ?? "", since: pollerItems[agent.id]?.created,
+                queued: pendingItems.dropFirst().map(peek(for:))
             )
+        }
+    }
+
+    private func peek(for item: Pending) -> PanelState.Peek {
+        switch item {
+        case let .permission(request):
+            let env = agentFor(request)?.environment ?? environment(of: request)
+            return .init(kind: .permission, provider: request.provider.rawValue,
+                         host: poller.hostName(for: env), tool: request.tool, summary: request.summary)
+        case let .attention(agent, prompt):
+            return .init(kind: .attention, provider: agent.provider.rawValue,
+                         host: poller.hostName(for: poller.agent(withID: agent.id)?.environment),
+                         tool: "", summary: prompt)
         }
     }
 

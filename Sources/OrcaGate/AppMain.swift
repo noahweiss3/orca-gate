@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var server: HookServer?
     private let token = GateSettings.token
     private var port = GateSettings.port
+    private var demo: PanelDemo?
 
     private var claudeSettingsPath: String {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/settings.json").path
@@ -55,10 +56,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let scene = PanelDemo.requestedScene() {
+            // Debug only: draws sample states. No hook server, poller, hotkeys or hook install.
+            demo = PanelDemo(scene: scene)
+            return
+        }
         Log.info("Orca Gate starting")
         let poller = OrcaPoller()
         controller = GateController(poller: poller)
-        controller.panel = PanelView { [weak self] in self?.controller.openCurrent() }
+        controller.panel = PanelView(
+            onKey: { [weak self] key in self?.controller.handle(key) },
+            onClose: { [weak self] in self?.controller.closeCurrent() }
+        )
         controller.hotkeys = Hotkeys { [weak self] key in self?.controller.handle(key) }
         controller.onChange = { [weak self] in self?.updateStatusItem() }
 

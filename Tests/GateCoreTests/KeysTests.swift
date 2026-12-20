@@ -26,12 +26,13 @@ private func queueWith(_ pending: Pending) -> ApprovalQueue {
     #expect(router.route(.optDelete, queue: queue) == .deny(request.id))
 }
 
-@Test func optionReturnOpensAttentionAndOptionDeleteDoesNothing() {
+@Test func optionReturnOpensAttentionAndOptionDeleteDismissesIt() {
     let agent = attentionAgent()
     let queue = queueWith(.attention(agent, prompt: "Which database?"))
     let router = KeyRouter(expanded: false)
     #expect(router.route(.optReturn, queue: queue) == .openThread("orca-thread-1"))
-    #expect(router.route(.optDelete, queue: queue) == Action.none)
+    #expect(router.route(.optDelete, queue: queue) == .dismiss("orca-thread-1"))
+    #expect(router.registeredKeys(queue: queue).contains(.optDelete))
 }
 
 @Test func collapsedEscapePassesThroughWithPendingPermission() {

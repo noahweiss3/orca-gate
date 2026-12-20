@@ -96,6 +96,19 @@ public struct ApprovalQueue {
         if selection == id { selection = nil }
     }
 
+    /// Removes the attention item for an Orca session. Returns the removed agent.
+    @discardableResult
+    public mutating func removeAttention(sessionID: String) -> OrcaAgent? {
+        guard let index = attention.firstIndex(where: {
+            if case let .attention(agent, _) = $0 { return agent.orcaSessionId == sessionID }
+            return false
+        }), case let .attention(agent, _) = attention[index] else { return nil }
+        let id = attention[index].id
+        attention.remove(at: index)
+        if selection == id { selection = nil }
+        return agent
+    }
+
     private var items: [Pending] {
         permissions.map { .permission($0.request) } + attention
     }
