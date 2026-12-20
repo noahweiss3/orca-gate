@@ -79,8 +79,7 @@ final class PanelDemo {
             queue.removeAttention(sessionID: session)
             refillIfEmpty()
         case .next: queue.next()
-        // Demo nicety: the down arrow toggles, so one key tries both states.
-        case .expand: router.expanded.toggle()
+        case .expand: router.expanded = true
         case .collapse: router.expanded = false
         case .openThread: Log.info("demo: would open the Orca thread")
         case .passThrough, .none: break
