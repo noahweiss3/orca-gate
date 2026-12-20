@@ -1,0 +1,27 @@
+{
+  "permissions": {"allow": ["Read"], "deny": ["Bash(rm *)"]},
+  "customSetting": {"enabled": true, "label": "keep"},
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {"type": "command", "command": "/Users/example/.orca/bin/orca-hook permission"},
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:51424/muster/permission",
+            "headers": {"X-Muster-Token": "muster-test"},
+            "timeout": 300
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [{"type": "command", "command": "/Users/example/bin/log-permission"}]
+      }
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "/Users/example/.orca/bin/orca-hook stop"}]}
+    ]
+  }
+}

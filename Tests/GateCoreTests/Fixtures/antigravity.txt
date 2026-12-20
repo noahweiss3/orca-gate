@@ -1,0 +1,4 @@
+Allow tool call: run_shell_command(ls)?
+> Allow once
+  Allow always
+  Deny
