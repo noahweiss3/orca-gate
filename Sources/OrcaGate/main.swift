@@ -1,1 +1,0 @@
-print("Orca Gate")
