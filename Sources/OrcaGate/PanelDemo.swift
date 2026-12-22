@@ -60,7 +60,7 @@ final class PanelDemo {
         }
         if args.contains("--stay-docked") || scene == "tour" { dock.arrival = .stayDocked }
         if args.contains("--expand-on-arrival") { dock.arrival = .expand }
-        fill()
+        if scene != "hero" { fill() }
         if scene.hasSuffix("-expanded") || scene == "expanded" || scene == "terminal" { router.expanded = true }
         let dockedStyle = Self.dockedStyle(for: scene)
         if let dockedStyle { dockStyle = dockedStyle }
@@ -77,10 +77,72 @@ final class PanelDemo {
             timer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.tour() }
             }
+        case "hero": playHero()
         default: break
         }
         refresh()
     }
+
+    // MARK: Hero recording
+
+    private var stage: DemoStage?
+
+    /// The README animation (scripts/record-hero.sh): one scripted run over a fake
+    /// desktop, then quit. `--record <folder>` saves a still of every step.
+    private func playHero() {
+        dock.arrival = .stayDocked
+        dockStyle = .tile
+        let stage = DemoStage()
+        self.stage = stage
+        let args = CommandLine.arguments
+        if let flag = args.firstIndex(of: "--record"), flag + 1 < args.endIndex {
+            stage.record(to: URL(fileURLWithPath: args[flag + 1]))
+        }
+        panel.backdrop = { stage.windowBackdrop() }
+        let steps: [(caption: String, action: () -> Void)] = [
+            ("", {}),
+            ("", { [self] in add(Self.heroClaude) }),
+            ("", { [self] in add(Self.codexPush) }),
+            ("", { [self] in add(Self.question) }),
+            ("⌥↩  Allow", { [self] in handle(.key(.optReturn)) }),
+            ("⌥⌫  Deny", { [self] in handle(.key(.optDelete)) }),
+            ("⌥→  Dock to the side", { [self] in handle(.dock) }),
+            ("A new request arrives", { [self] in add(Self.cursorWrite) }),
+            ("⌥←  Bring back", { [self] in handle(.undock) }),
+            ("⌥⇧⌫  Clear all", { [self] in handle(.clearAll) }),
+        ]
+        playHero(steps[...], on: stage)
+    }
+
+    /// One step at a time: act, let the animation settle, take the still, go on.
+    private func playHero(_ steps: ArraySlice<(caption: String, action: () -> Void)>, on stage: DemoStage) {
+        guard let step = steps.first else { exit(0) }
+        stage.caption = step.caption
+        step.action()
+        refresh()
+        takeStill(on: stage, tries: 12) { [self] in playHero(steps.dropFirst(), on: stage) }
+    }
+
+    /// Animations can lag, so try again until the still shows what the queue holds.
+    private func takeStill(on stage: DemoStage, tries: Int, then next: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+            MainActor.assumeIsolated {
+                if stage.snapshot(showsPanel: queue.current != nil) || tries <= 1 {
+                    next()
+                } else {
+                    takeStill(on: stage, tries: tries - 1, then: next)
+                }
+            }
+        }
+    }
+
+    private static let heroClaude = PanelState(
+        kind: .permission, provider: "claude", workspace: "acme-web", host: "local",
+        title: "Fix the checkout tests", tool: "Bash", summary: "npm test -- --watch=false",
+        detail: "npm test -- --watch=false", count: 1, expanded: false,
+        hints: hints(.permission, count: 1, expanded: false),
+        cwd: NSHomeDirectory() + "/repos/acme-web", since: Date()
+    )
 
     /// The tour scene: one step every 1.8 s, then around again after the refill.
     private func tour() {

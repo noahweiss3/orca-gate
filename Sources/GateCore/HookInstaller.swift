@@ -124,12 +124,18 @@ public struct HookInstaller {
 
         if let bytes = settings.bytes {
             let backup = URL(fileURLWithPath: path + ".orca-gate-backup")
-            try bytes.write(to: backup, options: .atomic)
+            try writePrivately(bytes, to: backup)
         } else {
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true
             )
         }
-        try updated.write(to: file, options: .atomic)
+        try writePrivately(updated, to: file)
+    }
+
+    /// These files can hold hook tokens, so only the owner may read them.
+    private func writePrivately(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }
