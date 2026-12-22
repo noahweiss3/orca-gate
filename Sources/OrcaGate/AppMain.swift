@@ -14,11 +14,25 @@ enum AppMain {
     }
 }
 
-/// Port and token, persisted in UserDefaults.
+/// Port, token and panel settings, persisted in UserDefaults.
 enum GateSettings {
     static let defaultPort: UInt16 = 47631
     private static let portKey = "hookPort"
     private static let tokenKey = "hookToken"
+    private static let arrivalKey = "dockArrival"
+    private static let dockStyleKey = "dockTabStyle"
+
+    /// Settings > When a new request arrives. Default: stay docked.
+    static var arrivalBehavior: DockState.Arrival {
+        get { UserDefaults.standard.string(forKey: arrivalKey).flatMap(DockState.Arrival.init(rawValue:)) ?? .stayDocked }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: arrivalKey) }
+    }
+
+    /// Settings > Dock tab style. Default: C, the glass tile.
+    static var dockStyle: DockStyle {
+        get { UserDefaults.standard.string(forKey: dockStyleKey).flatMap(DockStyle.init(rawValue:)) ?? .tile }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: dockStyleKey) }
+    }
 
     static var port: UInt16 {
         get {
@@ -64,16 +78,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.info("Orca Gate starting")
         let poller = OrcaPoller()
         controller = GateController(poller: poller)
+        controller.arrivalBehavior = GateSettings.arrivalBehavior
+        controller.dockStyle = GateSettings.dockStyle
         controller.panel = PanelView(
-            onKey: { [weak self] key in self?.controller.handle(key) },
+            onCommand: { [weak self] command in self?.controller.handle(command) },
             onClose: { [weak self] in self?.controller.closeCurrent() }
         )
-        controller.hotkeys = Hotkeys { [weak self] key in self?.controller.handle(key) }
+        controller.hotkeys = Hotkeys { [weak self] command in self?.controller.handle(command) }
         controller.onChange = { [weak self] in self?.updateStatusItem() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menu = NSMenu()
         menu.delegate = self
+        // Clear all and Dock panel are disabled by hand when nothing is pending.
+        menu.autoenablesItems = false
         statusItem.menu = menu
         updateStatusItem()
 
@@ -147,6 +165,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        let clear = item("Clear all", #selector(clearAll), key: "\u{8}", modifiers: [.option, .shift])
+        clear.toolTip = "Hide every card without approving anything. Hook requests go back to the agent's own prompt."
+        clear.isEnabled = !items.isEmpty
+        menu.addItem(clear)
+        if controller.isDocked {
+            menu.addItem(item("Show panel", #selector(showPanel), key: Self.arrowKey(NSLeftArrowFunctionKey), modifiers: .option))
+        } else {
+            let dock = item("Dock panel", #selector(dockPanel), key: Self.arrowKey(NSRightArrowFunctionKey), modifiers: .option)
+            dock.isEnabled = !items.isEmpty
+            menu.addItem(dock)
+        }
+        menu.addItem(.separator())
+
         if controller.isPaused, let until = controller.pausedUntil {
             let formatter = DateFormatter()
             formatter.timeStyle = .short
@@ -154,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             menu.addItem(item("Pause for 15 min", #selector(pause)))
         }
+        menu.addItem(settingsItem())
         menu.addItem(.separator())
 
         if installers.contains(where: \.isInstalled) {
@@ -167,10 +199,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Quit Orca Gate", #selector(quit), key: "q"))
     }
 
-    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+    private func item(
+        _ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
         item.target = self
         return item
+    }
+
+    private static func arrowKey(_ key: Int) -> String {
+        UnicodeScalar(key).map { String(Character($0)) } ?? ""
+    }
+
+    /// Settings submenu: arrival behavior and dock tab style, checkmarked and live.
+    private func settingsItem() -> NSMenuItem {
+        let submenu = NSMenu(title: "Settings")
+        submenu.autoenablesItems = false
+        submenu.addItem(.sectionHeader(title: "When a new request arrives"))
+        let behaviors: [(DockState.Arrival, String)] = [(.expand, "Expand the panel"), (.stayDocked, "Stay docked")]
+        for (behavior, title) in behaviors {
+            let entry = item(title, #selector(setArrival(_:)))
+            entry.representedObject = behavior.rawValue
+            entry.state = controller.arrivalBehavior == behavior ? .on : .off
+            submenu.addItem(entry)
+        }
+        submenu.addItem(.separator())
+        submenu.addItem(.sectionHeader(title: "Dock tab style"))
+        for style in DockStyle.allCases {
+            let entry = item(style.title, #selector(setDockStyle(_:)))
+            entry.representedObject = style.rawValue
+            entry.state = controller.dockStyle == style ? .on : .off
+            submenu.addItem(entry)
+        }
+        let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
+        settings.submenu = submenu
+        return settings
     }
 
     private func disabled(_ title: String) -> NSMenuItem {
@@ -185,6 +249,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else { return }
         controller.select(item)
         controller.open(item)
+    }
+
+    @objc private func clearAll() { controller.clearAll(from: "menu") }
+    @objc private func dockPanel() { controller.dockPanel() }
+    @objc private func showPanel() { controller.undockPanel() }
+
+    @objc private func setArrival(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let behavior = DockState.Arrival(rawValue: raw) else { return }
+        GateSettings.arrivalBehavior = behavior
+        controller.arrivalBehavior = behavior
+        Log.info("setting: when a new request arrives -> \(behavior.rawValue)")
+    }
+
+    @objc private func setDockStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let style = DockStyle(rawValue: raw) else { return }
+        GateSettings.dockStyle = style
+        controller.dockStyle = style
+        Log.info("setting: dock tab style -> \(style.title)")
     }
 
     @objc private func pause() { controller.pause(minutes: 15) }

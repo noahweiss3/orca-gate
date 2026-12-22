@@ -19,6 +19,8 @@ public struct PermissionRequest {
     public let detail: String
     public let source: Source
     public let paneKey: String?
+    /// The agent runs with permission prompts turned off.
+    public let bypassesPermissions: Bool
 
     public init(
         id: UUID = UUID(),
@@ -29,7 +31,8 @@ public struct PermissionRequest {
         summary: String,
         detail: String,
         source: Source,
-        paneKey: String? = nil
+        paneKey: String? = nil,
+        bypassesPermissions: Bool = false
     ) {
         self.id = id
         self.provider = provider
@@ -40,6 +43,7 @@ public struct PermissionRequest {
         self.detail = detail
         self.source = source
         self.paneKey = paneKey
+        self.bypassesPermissions = bypassesPermissions
     }
 }
 
@@ -88,7 +92,8 @@ public enum HookPayload {
         return PermissionRequest(
             provider: provider, sessionID: session, cwd: body["cwd"] as? String ?? "",
             tool: tool, summary: summary, detail: detail, source: .hook(provider),
-            paneKey: body["pane_key"] as? String
+            paneKey: body["pane_key"] as? String,
+            bypassesPermissions: body["permission_mode"] as? String == "bypassPermissions"
         )
     }
 

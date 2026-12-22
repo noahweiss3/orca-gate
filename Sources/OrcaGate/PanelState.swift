@@ -26,6 +26,16 @@ struct PanelState: Equatable {
     var since: Date?
     /// The rest of the queue in order, drawn as slivers behind the front card.
     var queued: [Peek] = []
+    /// Collapsed to a small tab at the right screen edge. No card is visible and no
+    /// action hotkeys are live; only Option-Left (or a click) brings the stack back.
+    var docked = false
+    /// Which tab design to draw while docked.
+    var dockStyle: DockStyle = .pill
+
+    /// True when any waiting item is a permission, so the badge reads as urgent.
+    var hasPermission: Bool {
+        kind == .permission || queued.contains { $0.kind == .permission }
+    }
 
     struct Hint: Equatable {
         var keys: String
@@ -42,9 +52,44 @@ struct PanelState: Equatable {
     }
 }
 
+/// The dock tab designs, selectable at runtime from Settings so they can be compared.
+enum DockStyle: String, CaseIterable {
+    /// A: slim vertical pill, icon over chevron and count.
+    case pill
+    /// B: half-circle bump on the edge with a badge on its rim.
+    case bump
+    /// C: compact square glass tile, chevron at the left edge, badge on the icon.
+    case tile
+    /// D: horizontal strip that also shows which agents are waiting.
+    case strip
+
+    var letter: String {
+        switch self {
+        case .pill: "A"
+        case .bump: "B"
+        case .tile: "C"
+        case .strip: "D"
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .pill: "Slim pill"
+        case .bump: "Edge bump"
+        case .tile: "Glass tile"
+        case .strip: "Agent strip"
+        }
+    }
+
+    /// Menu title, e.g. "A: Slim pill".
+    var title: String { "\(letter): \(name)" }
+}
+
 /// The panel surface. Implementations own all view code.
 @MainActor
 protocol GatePanel: AnyObject {
     func show(_ state: PanelState)
     func hide()
+    /// One-shot nudge on the dock tab when a request arrives while docked.
+    func pulse()
 }

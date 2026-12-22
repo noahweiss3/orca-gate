@@ -50,6 +50,11 @@ enum Palette {
     static let hunkFill = dynamic(rgb(0x6D5BD0, 0.07), rgb(0x8B73FF, 0.14))
     static let termFill = rgb(0x121218, 0.86)
     static let termInk = rgb(0xD9D9E0)
+    /// Dock tab badge: red while a permission waits, purple for questions only.
+    static let badgeUrgent = dynamic(rgb(0xFF3B30), rgb(0xFF453A))
+    static let badgeCalm = dynamic(rgb(0x6A4CF0), rgb(0x7B61FF))
+    /// Ring around a badge or glyph that overlaps the tab, close to the glass color.
+    static let badgeRing = dynamic(rgb(0xF4F4F8), rgb(0x2C2C34))
     static let primaryTop = rgb(0x2B93FF)
     static let primaryBottom = rgb(0x0A72F0)
 }
@@ -372,28 +377,30 @@ final class PillButton: StyledView {
 }
 
 /// Small round close button in the card corner, like the macOS notification X.
-/// Subtle at rest, full strength under the pointer.
+/// Subtle at rest, full strength under the pointer. Other symbols (the dock
+/// chevron) reuse the same look.
 final class CloseButton: StyledView {
     private let action: () -> Void
     private var hovering = false { didSet { needsDisplay = true } }
     private var pressed = false { didSet { needsDisplay = true } }
 
-    init(action: @escaping () -> Void) {
+    init(symbol: String = "xmark", pointSize: CGFloat = 7.5, label: String = "Dismiss", nudgeX: CGFloat = 0,
+         action: @escaping () -> Void) {
         self.action = action
         super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
         fixedSize(self, 18, 18)
-        let mark = NSImageView(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 7.5, weight: .bold)) ?? NSImage())
+        let mark = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: pointSize, weight: .bold)) ?? NSImage())
         mark.contentTintColor = Palette.ink2
         mark.translatesAutoresizingMaskIntoConstraints = false
         addSubview(mark)
         NSLayoutConstraint.activate([
-            mark.centerXAnchor.constraint(equalTo: centerXAnchor),
+            mark.centerXAnchor.constraint(equalTo: centerXAnchor, constant: nudgeX),
             mark.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         setAccessibilityRole(.button)
-        setAccessibilityLabel("Dismiss")
-        toolTip = "Dismiss"
+        setAccessibilityLabel(label)
+        toolTip = label
         style = { [unowned self] layer in
             layer.cornerRadius = 9
             layer.borderWidth = 0.5

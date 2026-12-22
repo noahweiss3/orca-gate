@@ -15,6 +15,12 @@ final class HookConnection {
     /// Called once if the client goes away before we responded.
     var onDisconnect: ((HookConnection) -> Void)?
 
+    /// The client's TCP port, used to find the process that sent the hook.
+    var clientPort: UInt16? {
+        if case let .hostPort(_, port) = connection.endpoint { return port.rawValue }
+        return nil
+    }
+
     init(connection: NWConnection, onRequest: @escaping (HookConnection, HTTPRequest) -> Void) {
         self.connection = connection
         self.onRequest = onRequest

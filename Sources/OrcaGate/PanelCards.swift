@@ -32,12 +32,15 @@ final class ToastCard {
     private let maxBoxHeight: CGFloat
     private let onKey: (Key) -> Void
     private let onClose: () -> Void
+    private let onDock: () -> Void
     private let content = NSStackView()
 
-    init(state: PanelState, maxBoxHeight: CGFloat, onKey: @escaping (Key) -> Void, onClose: @escaping () -> Void) {
+    init(state: PanelState, maxBoxHeight: CGFloat, onKey: @escaping (Key) -> Void, onClose: @escaping () -> Void,
+         onDock: @escaping () -> Void) {
         self.state = state
         self.onKey = onKey
         self.onClose = onClose
+        self.onDock = onDock
         self.maxBoxHeight = maxBoxHeight
         width = state.expanded ? ToastLayout.expandedWidth : ToastLayout.collapsedWidth
         rowWidth = width - cardPadding * 2 - indent
@@ -128,7 +131,9 @@ final class ToastCard {
         }
         let close = CloseButton(action: onClose)
         close.toolTip = state.kind == .attention ? "Dismiss (⌥⌫)" : "Hide and let \(ProviderInfo.name(state.provider)) ask in Orca"
-        let corner = hStack([trailing, close], spacing: 6)
+        let dock = CloseButton(symbol: "chevron.right", pointSize: 7.5, label: "Dock to the side", nudgeX: 0.5, action: onDock)
+        dock.toolTip = "Dock to the side (⌥→)"
+        let corner = hStack([trailing, dock, close], spacing: 6)
 
         // Plain constraints: glyph and titles on the left, time or count plus X pinned right.
         let row = NSView()
@@ -639,5 +644,30 @@ enum HintStrip {
         case "Open thread": "Open"
         default: hint.label
         }
+    }
+}
+
+// MARK: Clear all
+
+/// Small glass capsule under the stack, shown with two or more cards. Sends the
+/// same command as Option-Shift-Delete: nothing is approved or denied.
+@MainActor
+enum ClearAllButton {
+    static func make(count: Int, action: @escaping () -> Void) -> NSView {
+        let button = PillButton("Clear all", keys: "⌥⇧⌫", variant: .ghost, height: 22, action: action)
+        button.toolTip = "Clear all \(count) without approving anything (⌥⇧⌫). Hook requests go back to the agent's own prompt."
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
+            button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
+            button.topAnchor.constraint(equalTo: container.topAnchor, constant: 3),
+            button.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -3),
+        ])
+        let glass = makeGlass(content: container, cornerRadius: 14, tint: Palette.glassTint)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        return glass
     }
 }

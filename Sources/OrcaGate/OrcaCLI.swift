@@ -9,10 +9,12 @@ enum OrcaCLI {
         let description: String
     }
 
-    static func run(_ arguments: [String], timeout: TimeInterval = 5) async -> Result<Data, Failure> {
+    static func run(
+        _ arguments: [String], executable: String = path, timeout: TimeInterval = 5
+    ) async -> Result<Data, Failure> {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: runBlocking(arguments, timeout: timeout))
+                continuation.resume(returning: runBlocking(arguments, executable: executable, timeout: timeout))
             }
         }
     }
@@ -27,9 +29,11 @@ enum OrcaCLI {
         var data = Data()
     }
 
-    private static func runBlocking(_ arguments: [String], timeout: TimeInterval) -> Result<Data, Failure> {
+    private static func runBlocking(
+        _ arguments: [String], executable: String, timeout: TimeInterval
+    ) -> Result<Data, Failure> {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: path)
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         process.standardInput = FileHandle.nullDevice
         let out = Pipe()

@@ -54,9 +54,17 @@ public enum OrcaDetails {
                 agent: agent, key: key,
                 worktreePath: worktreePath(fromWorktreeId: record["worktreeId"] as? String),
                 repo: record["repo"] as? String,
-                lastMessage: record["lastAssistantMessage"] as? String
+                lastMessage: (record["lastAssistantMessage"] as? String).map(markingCutOff)
             )
         }
+    }
+
+    /// Orca cuts some last messages at 200 characters. Marks those with an ellipsis so
+    /// a card never reads as if the agent stopped mid-word.
+    public static func markingCutOff(_ message: String) -> String {
+        guard (199...200).contains(message.count), let last = message.last, !".!?:)`*\"".contains(last)
+        else { return message }
+        return message + "…"
     }
 
     public static func worktreePath(fromWorktreeId id: String?) -> String? {

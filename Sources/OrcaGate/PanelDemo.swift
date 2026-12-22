@@ -4,19 +4,31 @@ import GateCore
 /// Hidden debug mode: `OrcaGate --demo-panel <scene> [--dark|--light]` shows the
 /// panel with sample states in an in-memory queue, driven by the real Hotkeys and
 /// KeyRouter. It never starts the hook server or the Orca poller and never installs
-/// hooks. Approved or denied items leave the queue; an empty queue refills after 2 s.
+/// hooks. Approved, denied or cleared items leave the queue; an empty queue refills
+/// after 2 s. Option-Right docks, Option-Left undocks, Option-Shift-Delete clears all.
 /// Scenes: interactive (default), collapsed, expanded, stack, attention, attention-expanded,
-/// terminal, long, long-expanded. Add --no-hotkeys for static screenshots.
+/// terminal, long, long-expanded, docked-a, docked-b, docked-c, docked-d (the stack,
+/// docked with that tab style), arrivals (a new request every 4 s, to try the
+/// arrival setting while docked), tour (hands free: docks, receives two requests,
+/// undocks, clears all, repeats). Flags: --no-hotkeys for static screenshots,
+/// --docked to start docked, --tab a|b|c|d for the tab style, --stay-docked or
+/// --expand-on-arrival to override the arrival setting, and --backdrop to paint a
+/// wallpaper behind the glass inside the windows (for window captures while the
+/// screen is locked).
 @MainActor
 final class PanelDemo {
     private var panel: PanelView!
     private var hotkeys: Hotkeys?
     private var queue = ApprovalQueue()
     private var router = KeyRouter(expanded: false)
+    private var dock = DockState(arrival: GateSettings.arrivalBehavior)
+    private var dockStyle = GateSettings.dockStyle
     private var templates: [UUID: PanelState] = [:]
     private var lastCurrentID: UUID?
     private let scene: String
     private var timer: Timer?
+    private var arrivals = 0
+    private var tourStep = 0
 
     static func requestedScene() -> String? {
         let args = CommandLine.arguments
@@ -30,59 +42,129 @@ final class PanelDemo {
     init(scene: String) {
         self.scene = scene
         panel = PanelView(
-            onKey: { [weak self] key in self?.handle(key) },
+            onCommand: { [weak self] command in self?.handle(command) },
             onClose: { [weak self] in self?.close() }
         )
+        if CommandLine.arguments.contains("--backdrop") {
+            panel.backdrop = { DemoBackdrop() }
+        }
         // Same Hotkeys + KeyRouter path the app uses, against an in-memory queue.
         // Static screenshot scenes pass --no-hotkeys so nothing global is grabbed.
         if !CommandLine.arguments.contains("--no-hotkeys") {
-            hotkeys = Hotkeys { [weak self] key in self?.handle(key) }
+            hotkeys = Hotkeys { [weak self] command in self?.handle(command) }
         }
+        let args = CommandLine.arguments
+        if let flag = args.firstIndex(of: "--tab"), flag + 1 < args.endIndex,
+           let style = DockStyle.allCases.first(where: { $0.letter.lowercased() == args[flag + 1].lowercased() }) {
+            dockStyle = style
+        }
+        if args.contains("--stay-docked") || scene == "tour" { dock.arrival = .stayDocked }
+        if args.contains("--expand-on-arrival") { dock.arrival = .expand }
         fill()
         if scene.hasSuffix("-expanded") || scene == "expanded" || scene == "terminal" { router.expanded = true }
+        let dockedStyle = Self.dockedStyle(for: scene)
+        if let dockedStyle { dockStyle = dockedStyle }
+        if dockedStyle != nil || args.contains("--docked") {
+            dock.sync(pending: Set(items.map(GateController.id(of:))))
+            dock.dock()
+        }
+        switch scene {
+        case "arrivals":
+            timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.arrive() }
+            }
+        case "tour":
+            timer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.tour() }
+            }
+        default: break
+        }
         refresh()
+    }
+
+    /// The tour scene: one step every 1.8 s, then around again after the refill.
+    private func tour() {
+        let steps: [GateCommand?] = [.dock, nil, nil, .undock, .clearAll, nil, nil]
+        let step = tourStep % steps.count
+        tourStep += 1
+        if step == 1 || step == 2 {
+            arrive()
+        } else if let command = steps[step] {
+            handle(command)
+        }
     }
 
     private func fill() {
         queue = ApprovalQueue()
         templates = [:]
-        for state in Self.states(for: scene) {
-            let id = UUID()
-            var template = state
-            template.since = Date()
-            templates[id] = template
-            switch state.kind {
-            case .permission:
-                queue.add(.permission(PermissionRequest(
-                    id: id, provider: Provider(rawValue: state.provider) ?? .other, sessionID: id.uuidString,
-                    cwd: state.cwd, tool: state.tool, summary: state.summary, detail: state.detail,
-                    source: .hook(Provider(rawValue: state.provider) ?? .other)
-                )))
-            case .attention:
-                queue.add(.attention(OrcaAgent(
-                    id: id, orcaSessionId: id.uuidString, kind: "terminal",
-                    provider: Provider(rawValue: state.provider) ?? .other, state: "waiting",
-                    title: state.title, workspace: state.workspace
-                ), prompt: state.summary))
-            }
+        for state in Self.states(for: scene) { add(state) }
+    }
+
+    private func add(_ state: PanelState) {
+        let id = UUID()
+        var template = state
+        template.since = Date()
+        templates[id] = template
+        switch state.kind {
+        case .permission:
+            queue.add(.permission(PermissionRequest(
+                id: id, provider: Provider(rawValue: state.provider) ?? .other, sessionID: id.uuidString,
+                cwd: state.cwd, tool: state.tool, summary: state.summary, detail: state.detail,
+                source: .hook(Provider(rawValue: state.provider) ?? .other)
+            )))
+        case .attention:
+            queue.add(.attention(OrcaAgent(
+                id: id, orcaSessionId: id.uuidString, kind: "terminal",
+                provider: Provider(rawValue: state.provider) ?? .other, state: "waiting",
+                title: state.title, workspace: state.workspace
+            ), prompt: state.summary))
         }
     }
 
-    private func handle(_ key: Key) {
-        let action = router.route(key, queue: queue)
-        Log.info("demo key \(key) -> \(action)")
-        switch action {
-        case let .approve(id), let .deny(id):
-            queue.remove(id: id)
+    /// The arrivals scene: one more sample request every few seconds, up to six.
+    private func arrive() {
+        guard queue.permissionCount + queue.attentionCount < 6 else { return }
+        let samples = [Self.codexPush, Self.question, Self.cursorWrite, Self.codexPatch, Self.longCommand]
+        var next = samples[arrivals % samples.count]
+        next.queued = []
+        arrivals += 1
+        add(next)
+        Log.info("demo: new request arrived (\(next.provider) \(next.tool))")
+        refresh()
+    }
+
+    private func handle(_ command: GateCommand) {
+        switch command {
+        case let .key(key):
+            // Like the app: never act on cards that are docked out of sight.
+            guard !dock.docked else { return }
+            let action = router.route(key, queue: queue)
+            Log.info("demo key \(key) -> \(action)")
+            switch action {
+            case let .approve(id), let .deny(id):
+                queue.remove(id: id)
+                refillIfEmpty()
+            case let .dismiss(session):
+                queue.removeAttention(sessionID: session)
+                refillIfEmpty()
+            case .next: queue.next()
+            case .expand: router.expanded = true
+            case .collapse: router.expanded = false
+            case let .openThread(session):
+                Log.info("demo: would open the Orca thread")
+                queue.removeAttention(sessionID: session)
+                refillIfEmpty()
+            case .passThrough, .none: break
+            }
+        case .clearAll:
+            guard !dock.docked, queue.current != nil else { return }
+            Log.info("demo: clear all \(items.count) (nothing approved or denied)")
+            queue = ApprovalQueue()
             refillIfEmpty()
-        case let .dismiss(session):
-            queue.removeAttention(sessionID: session)
-            refillIfEmpty()
-        case .next: queue.next()
-        case .expand: router.expanded = true
-        case .collapse: router.expanded = false
-        case .openThread: Log.info("demo: would open the Orca thread")
-        case .passThrough, .none: break
+        case .dock:
+            if dock.dock() { Log.info("demo: docked") }
+        case .undock:
+            if dock.undock() { Log.info("demo: undocked") }
         }
         refresh()
     }
@@ -125,12 +207,22 @@ final class PanelDemo {
             if lastCurrentID != nil { router.expanded = false }
             lastCurrentID = currentID
         }
-        hotkeys?.register(router.registeredKeys(queue: queue))
-        guard let current, let id = currentID, var state = templates[id] else {
+        let pending = items
+        let change = dock.sync(pending: Set(pending.map(GateController.id(of:))))
+        if change == .undockedForArrival { Log.info("demo: new request undocked the panel") }
+        // Same rule as the app: docked, only Option-Left is live.
+        if pending.isEmpty {
+            hotkeys?.register([])
+        } else if dock.docked {
+            hotkeys?.register([.undock])
+        } else {
+            let keys = dock.allowedKeys(router.registeredKeys(queue: queue))
+            hotkeys?.register(Set(keys.map(GateCommand.key)).union([.clearAll, .dock]))
+        }
+        guard let id = currentID, var state = templates[id] else {
             panel.hide()
             return
         }
-        let pending = items
         state.count = pending.count
         state.expanded = router.expanded
         state.hints = Self.hints(state.kind, count: pending.count, expanded: router.expanded)
@@ -139,8 +231,20 @@ final class PanelDemo {
                 PanelState.Peek(kind: $0.kind, provider: $0.provider, host: $0.host, tool: $0.tool, summary: $0.summary)
             }
         }
-        _ = current
+        state.docked = dock.docked
+        state.dockStyle = dockStyle
         panel.show(state)
+        if change == .arrivedWhileDocked { panel.pulse() }
+    }
+
+    private static func dockedStyle(for scene: String) -> DockStyle? {
+        switch scene {
+        case "docked-a": .pill
+        case "docked-b": .bump
+        case "docked-c": .tile
+        case "docked-d": .strip
+        default: nil
+        }
     }
 
     // MARK: Sample data
@@ -268,8 +372,31 @@ final class PanelDemo {
         case "attention-expanded": [expandedCopy(question)]
         case "long": [longCommand]
         case "long-expanded": [expandedCopy(longCommand)]
-        case "stack": [cursorWrite, codexPush, question]
+        case "stack", "docked-a", "docked-b", "docked-c", "docked-d": [cursorWrite, codexPush, question]
+        case "arrivals": [bash]
+        case "tour": [cursorWrite, codexPush]
         default: [bash, cursorWrite, codexPatch, question, terminal, longCommand]
         }
+    }
+}
+
+/// A wallpaper painted inside the demo windows for `--backdrop` screenshots, so the
+/// glass has something to refract. Top-anchored, since the windows grow downward.
+final class DemoBackdrop: NSView {
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let colors: [NSColor] = dark
+            ? [Palette.hex(0x0D1A4D), Palette.hex(0x38246B), Palette.hex(0x14506F)]
+            : [Palette.hex(0x9EC7FA), Palette.hex(0xEDCCE6), Palette.hex(0xFCEDCC)]
+        NSGradient(colors: colors)?.draw(in: bounds, angle: 35)
+        // Soft shapes, offset from the right edge like windows and icons on a desktop.
+        NSColor.white.withAlphaComponent(dark ? 0.1 : 0.5).setFill()
+        NSBezierPath(roundedRect: NSRect(x: -30, y: 70, width: bounds.width * 0.62, height: 210), xRadius: 14, yRadius: 14).fill()
+        Palette.hex(0xFF9A4D, dark ? 0.3 : 0.4).setFill()
+        NSBezierPath(ovalIn: NSRect(x: bounds.width - 70, y: 150, width: 150, height: 150)).fill()
+        Palette.hex(0x4DD6C2, dark ? 0.25 : 0.35).setFill()
+        NSBezierPath(ovalIn: NSRect(x: bounds.width * 0.3, y: 330, width: 120, height: 120)).fill()
     }
 }
