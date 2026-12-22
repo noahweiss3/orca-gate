@@ -2,6 +2,10 @@ import Foundation
 
 public enum Provider: String {
     case claude, codex, cursor, antigravity, grok, droid, other
+
+    /// Claude shows its own prompt while the hook is held, so it can be answered there.
+    /// Codex waits for the hook first, and may report "working" with the request open.
+    public var canBeAnsweredWhileHookIsHeld: Bool { self == .claude }
 }
 
 public struct PermissionRequest {

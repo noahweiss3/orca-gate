@@ -250,7 +250,7 @@ final class GateController: OrcaPollerDelegate {
         closedScreenPrompts[agent.key] = nil
         releasedToNative[agent.key] = nil
         // Answered in Orca itself: Claude does not always hang up the hook, so drop it here.
-        for (id, hook) in hooks where hook.ownerKey == agent.key {
+        for (id, hook) in hooks where hook.ownerKey == agent.key && hook.request.provider.canBeAnsweredWhileHookIsHeld {
             Log.info("answered in Orca; dropping card: \(hook.request.tool) \(hook.request.summary)")
             release(id)
         }
