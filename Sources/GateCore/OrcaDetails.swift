@@ -5,16 +5,32 @@ public struct OrcaAgentRecord {
     public let agent: OrcaAgent
     /// Stable identity for the agent across polls (paneKey, else orcaSessionId).
     public let key: String
+    public let worktreeId: String?
     public let worktreePath: String?
     public let repo: String?
     public let lastMessage: String?
 
-    public init(agent: OrcaAgent, key: String, worktreePath: String?, repo: String?, lastMessage: String?) {
+    public init(
+        agent: OrcaAgent, key: String, worktreeId: String? = nil, worktreePath: String?,
+        repo: String?, lastMessage: String?
+    ) {
         self.agent = agent
         self.key = key
+        self.worktreeId = worktreeId
         self.worktreePath = worktreePath
         self.repo = repo
         self.lastMessage = lastMessage
+    }
+
+    /// CLI selector for `orca worktree activate --worktree`, or nil for unsupported shapes (such as folder workspaces).
+    public var worktreeSelector: String? {
+        if let worktreeId, !worktreeId.isEmpty {
+            if worktreeId.hasPrefix("folder:") { return nil }
+            if worktreeId.hasPrefix("id:") { return worktreeId }
+            if worktreeId.contains("::") { return "id:\(worktreeId)" }
+        }
+        if let worktreePath, !worktreePath.isEmpty { return "path:\(worktreePath)" }
+        return nil
     }
 }
 
@@ -50,9 +66,11 @@ public enum OrcaDetails {
                 title: record["title"] as? String ?? "",
                 workspace: record["workspace"] as? String, updatedAt: updatedAt
             )
+            let rawWorktreeId = (record["worktreeId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             return OrcaAgentRecord(
                 agent: agent, key: key,
-                worktreePath: worktreePath(fromWorktreeId: record["worktreeId"] as? String),
+                worktreeId: rawWorktreeId,
+                worktreePath: worktreePath(fromWorktreeId: rawWorktreeId),
                 repo: record["repo"] as? String,
                 lastMessage: (record["lastAssistantMessage"] as? String).map(markingCutOff)
             )

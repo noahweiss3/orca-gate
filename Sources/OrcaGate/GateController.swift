@@ -506,13 +506,22 @@ final class GateController: OrcaPollerDelegate {
     }
 
     private func openAgent(key: String) {
-        guard let tracked = poller.agent(forKey: key), tracked.isTerminal else {
+        guard let tracked = poller.agent(forKey: key) else {
             TerminalBridge.activateOrca()
             return
         }
-        Task {
-            let handle = await poller.resolveHandle(forKey: key)
-            await TerminalBridge.openThread(handle: handle, environment: tracked.environment)
+        if tracked.isTerminal {
+            Task {
+                let handle = await poller.resolveHandle(forKey: key)
+                await TerminalBridge.openThread(handle: handle, environment: tracked.environment)
+            }
+        } else {
+            Task {
+                await TerminalBridge.openWorktree(
+                    selector: tracked.record.worktreeSelector,
+                    environment: tracked.environment
+                )
+            }
         }
     }
 

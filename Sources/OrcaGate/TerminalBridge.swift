@@ -58,6 +58,18 @@ enum TerminalBridge {
         activateOrca()
     }
 
+    /// Shows the worktree in Orca (best effort for chat threads, which have no terminal
+    /// handle or CLI command to focus a specific chat tab) and activates Orca.
+    static func openWorktree(selector: String?, environment: String?) async {
+        if let selector {
+            let arguments = OrcaCLI.withEnvironment(["worktree", "activate", "--worktree", selector], environment)
+            if case let .failure(error) = await OrcaCLI.run(arguments) {
+                Log.error("worktree activate \(selector): \(error)")
+            }
+        }
+        activateOrca()
+    }
+
     static func activateOrca() {
         let appURL = URL(fileURLWithPath: OrcaCLI.appPath)
         if let bundleID = orcaBundleID,

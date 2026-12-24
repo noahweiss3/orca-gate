@@ -26,7 +26,7 @@ Orca Gate is an independent project and isn't affiliated with Orca.
 
 ## Quickstart
 
-You need Orca in `/Applications`, and Xcode 26 or later to build.
+You need Orca in `/Applications`. Download the latest zip from [Releases](https://github.com/noahweiss3/orca-gate/releases/latest) and drag **Orca Gate.app** to `~/Applications` (since it isn't notarized by Apple, right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine ~/Applications/Orca\ Gate.app`). Or build from source with Xcode 26 or later:
 
 ```sh
 git clone https://github.com/noahweiss3/orca-gate.git && cd orca-gate
@@ -72,6 +72,8 @@ While a request's details are open, <kbd>Esc</kbd> also denies it.
 | Cursor, Antigravity, Grok, Droid | Reads the prompt on the Orca terminal's screen | Experimental, not yet tested on live prompts |
 
 Questions from any agent Orca reports as waiting also appear as cards. You answer those in the thread.
+
+**Jumping to a thread (<kbd>⌥</kbd><kbd>O</kbd>):** For terminal agents, Orca Gate switches straight to that terminal tab. For Orca chats, it jumps to the agent's worktree and brings Orca to the front — Orca's CLI doesn't yet have a command to focus a specific chat tab.
 
 ## No cards showing up?
 

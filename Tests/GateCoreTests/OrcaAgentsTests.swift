@@ -86,3 +86,29 @@ import Testing
     #expect(OrcaAgents.parseAgents(json).isEmpty)
     #expect(OrcaAgents.parseTerminals(json).isEmpty)
 }
+
+@Test func parsesWorktreeSelectorForAgentRecords() {
+    let json = Data("""
+        {"ok":true,"result":{"agents":[
+          {"orcaSessionId":"1","kind":"chat","agent":"claude","state":"waiting","title":"Repo chat",
+           "worktreeId":"repo-1::/Users/me/repos/app"},
+          {"orcaSessionId":"2","kind":"chat","agent":"codex","state":"waiting","title":"Folder chat",
+           "worktreeId":"folder:abc123"},
+          {"orcaSessionId":"3","kind":"chat","agent":"codex","state":"waiting","title":"Prefixed",
+           "worktreeId":"id:repo-2::/Users/me/repos/other"},
+          {"orcaSessionId":"4","kind":"chat","agent":"codex","state":"waiting","title":"No worktree"}
+        ]}}
+        """.utf8)
+    let records = OrcaDetails.parseAgentRecords(json)
+    #expect(records.map(\.worktreeSelector) == [
+        "id:repo-1::/Users/me/repos/app",
+        nil,
+        "id:repo-2::/Users/me/repos/other",
+        nil,
+    ])
+    let pathOnly = OrcaAgentRecord(
+        agent: OrcaAgent(orcaSessionId: "5", kind: "chat", provider: .claude, state: "waiting", title: "Path"),
+        key: "5", worktreePath: "/Users/me/repos/fallback", repo: nil, lastMessage: nil
+    )
+    #expect(pathOnly.worktreeSelector == "path:/Users/me/repos/fallback")
+}
