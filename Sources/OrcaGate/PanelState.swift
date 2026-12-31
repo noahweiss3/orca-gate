@@ -31,6 +31,17 @@ struct PanelState: Equatable {
     var docked = false
     /// Which tab design to draw while docked.
     var dockStyle: DockStyle = .pill
+    /// True when an attention item belongs to an Orca chat (supports inline read/reply).
+    var isChat = false
+    /// Recent conversation entries loaded from `orca agent read`, shown when expanded.
+    var chatTranscript: String?
+    /// True while an inline reply is being sent to the chat agent.
+    var chatSending = false
+    /// Last error from sending an inline reply, shown inline.
+    var chatError: String?
+    /// The chat is waiting for permission to run `summary`. Orca only lets a person
+    /// answer that in its own apps, so the card shows it without Allow or Deny.
+    var isRequest = false
 
     /// True when any waiting item is a permission, so the badge reads as urgent.
     var hasPermission: Bool {

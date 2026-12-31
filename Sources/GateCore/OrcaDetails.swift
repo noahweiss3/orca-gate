@@ -77,6 +77,18 @@ public enum OrcaDetails {
         }
     }
 
+    /// When Orca last saw the agent change: milliseconds since 1970, or ISO 8601 text.
+    public static func updatedDate(_ value: String?) -> Date? {
+        guard let value, !value.isEmpty else { return nil }
+        if let millis = Double(value) {
+            return millis > 0 ? Date(timeIntervalSince1970: millis / 1000) : nil
+        }
+        let formatter = ISO8601DateFormatter()
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions.insert(.withFractionalSeconds)
+        return formatter.date(from: value)
+    }
+
     /// Orca cuts some last messages at 200 characters. Marks those with an ellipsis so
     /// a card never reads as if the agent stopped mid-word.
     public static func markingCutOff(_ message: String) -> String {
@@ -132,6 +144,46 @@ public enum OrcaDetails {
         guard let terminal = result["terminal"] as? [String: Any] else { return nil }
         if let tail = terminal["tail"] as? [String] { return tail.joined(separator: "\n") }
         return terminal["tail"] as? String
+    }
+
+    /// Formats the newest conversation entries from `orca agent read <id> --json` for inline display.
+    /// Keeps the last assistant/question entry (and the preceding user prompt when present).
+    public static func parseChatTranscript(_ json: Data) -> String? {
+        guard let value = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              value["ok"] as? Bool != false
+        else { return nil }
+        let result = value["result"] as? [String: Any] ?? value
+        let rawEntries = (result["entries"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        let messages: [(label: String, text: String)] = rawEntries.compactMap { entry in
+            let kind = entry["kind"] as? String ?? ""
+            let text = (entry["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty else { return nil }
+            if kind == "question" { return ("Question", text) }
+            if kind == "message" {
+                let role = entry["role"] as? String ?? ""
+                if role == "assistant" { return ("Assistant", text) }
+                if role == "user" { return ("You", text) }
+            }
+            return nil
+        }
+        guard !messages.isEmpty else { return nil }
+        let tail = messages.suffix(2)
+        return tail.map { "\($0.label): \($0.text)" }.joined(separator: "\n\n")
+    }
+
+    /// The command or action a chat is waiting for permission to run, from
+    /// `orca agent read <id> --json`, or nil when no approval is pending.
+    public static func pendingApproval(_ json: Data) -> String? {
+        guard let value = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              value["ok"] as? Bool != false
+        else { return nil }
+        let result = value["result"] as? [String: Any] ?? value
+        let entries = (result["entries"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        guard var text = entries.last(where: { $0["kind"] as? String == "approval" && $0["pending"] as? Bool == true })?["text"] as? String
+        else { return nil }
+        // Orca wraps shell commands in one pair of backticks.
+        if text.count > 1, text.hasPrefix("`"), text.hasSuffix("`") { text = String(text.dropFirst().dropLast()) }
+        return text.isEmpty ? nil : text
     }
 
     public static func parseEnvironments(_ json: Data) -> [OrcaEnvironment] {

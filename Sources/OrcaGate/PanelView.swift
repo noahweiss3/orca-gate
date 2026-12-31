@@ -15,6 +15,7 @@ final class PanelView: GatePanel {
     private let tabRoot = StyledView()
     private let onCommand: (GateCommand) -> Void
     private let onClose: () -> Void
+    private let onSendReply: (String) -> Void
     /// Demo screenshots only (`--demo-panel ... --backdrop`): paints a wallpaper inside
     /// each window behind the glass, so window captures show realistic glass even
     /// when the screen is locked. Never set by the app.
@@ -38,9 +39,14 @@ final class PanelView: GatePanel {
     private let inset = NSSize(width: 12, height: 10)
 
     /// `onCommand` receives the same commands the hotkeys send; `onClose` is the card's X.
-    init(onCommand: @escaping (GateCommand) -> Void, onClose: @escaping () -> Void) {
+    init(
+        onCommand: @escaping (GateCommand) -> Void,
+        onClose: @escaping () -> Void,
+        onSendReply: @escaping (String) -> Void = { _ in }
+    ) {
         self.onCommand = onCommand
         self.onClose = onClose
+        self.onSendReply = onSendReply
         root.flipsY = true
         panel.contentView = root
         tabRoot.flipsY = true
@@ -250,7 +256,8 @@ final class PanelView: GatePanel {
         let onCommand = onCommand
         let card = ToastCard(
             state: state, maxBoxHeight: maxBox,
-            onKey: { onCommand(.key($0)) }, onClose: onClose, onDock: { onCommand(.dock) }
+            onKey: { onCommand(.key($0)) }, onClose: onClose, onDock: { onCommand(.dock) },
+            onSendReply: onSendReply
         )
         self.card = card
 
@@ -341,6 +348,8 @@ final class PanelView: GatePanel {
 
     private static func contentChanged(_ a: PanelState, _ b: PanelState) -> Bool {
         a.expanded != b.expanded || a.summary != b.summary || a.provider != b.provider || a.kind != b.kind
+            || a.isChat != b.isChat || a.chatTranscript != b.chatTranscript
+            || a.chatSending != b.chatSending || a.chatError != b.chatError || a.isRequest != b.isRequest
     }
 
     // MARK: Age label

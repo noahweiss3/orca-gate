@@ -33,14 +33,17 @@ final class ToastCard {
     private let onKey: (Key) -> Void
     private let onClose: () -> Void
     private let onDock: () -> Void
+    private let onSendReply: (String) -> Void
     private let content = NSStackView()
+    private var replyField: NSTextField?
 
     init(state: PanelState, maxBoxHeight: CGFloat, onKey: @escaping (Key) -> Void, onClose: @escaping () -> Void,
-         onDock: @escaping () -> Void) {
+         onDock: @escaping () -> Void, onSendReply: @escaping (String) -> Void = { _ in }) {
         self.state = state
         self.onKey = onKey
         self.onClose = onClose
         self.onDock = onDock
+        self.onSendReply = onSendReply
         self.maxBoxHeight = maxBoxHeight
         width = state.expanded ? ToastLayout.expandedWidth : ToastLayout.collapsedWidth
         rowWidth = width - cardPadding * 2 - indent
@@ -82,7 +85,9 @@ final class ToastCard {
             add(toolRow(), top: 9)
             if state.expanded { addPermissionDetail() }
         case .attention:
-            if state.expanded {
+            if state.isRequest {
+                addChatRequest()
+            } else if state.expanded {
                 addAttentionDetail()
             } else {
                 let quote = makeLabel(oneParagraph(state.summary), font: Fonts.ui(12.5), lines: 3)
@@ -153,6 +158,7 @@ final class ToastCard {
     }
 
     private var attentionTag: String {
+        if state.isRequest { return "Needs permission" }
         let text = state.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasSuffix("?") { return "Asked you a question" }
         if text.lowercased().contains("plan") { return "Plan ready for review" }
@@ -255,8 +261,9 @@ final class ToastCard {
                 PillButton("Allow", keys: "⌥↩", variant: .primary) { key(.optReturn) },
             ]
         case (.attention, false):
-            if hasMoreDetail || state.summary.count > 140 {
-                left = [PillButton("More", keys: "⌥↓", variant: .ghost) { key(.optDown) }]
+            if state.isChat || hasMoreDetail || state.summary.count > 140 {
+                let label = state.isChat && !state.isRequest ? "Reply" : "More"
+                left = [PillButton(label, keys: "⌥↓", variant: .ghost) { key(.optDown) }]
             }
             right = [
                 PillButton("Dismiss", keys: "⌥⌫", variant: .neutral) { key(.optDelete) },
@@ -305,7 +312,29 @@ final class ToastCard {
                     box: TextBox(TextBox.code(body), style: .well, width: rowWidth, maxHeight: maxBoxHeight)), top: 11)
     }
 
+    /// The whole pending command, scrollable. No reply field: a message would only
+    /// queue behind the prompt.
+    private func addChatRequest() {
+        let box = TextBox(TextBox.code(state.summary), style: .well, width: rowWidth,
+                          maxHeight: state.expanded ? maxBoxHeight : min(maxBoxHeight, 90))
+        add(section("Permission request", right: "answer in Orca", box: box), top: 10)
+    }
+
     private func addAttentionDetail() {
+        if state.isChat {
+            let body = state.chatTranscript ?? state.summary
+            let heading = state.chatTranscript == nil ? "Latest message" : "Chat thread"
+            let boxHeight = min(maxBoxHeight, 170)
+            let box = TextBox(TextBox.prose(body), style: .plain, width: rowWidth, maxHeight: boxHeight)
+            add(section(heading, right: "from Orca chat", box: box), top: 10)
+            add(replyRow(), top: 9)
+            if let error = state.chatError, !error.isEmpty {
+                let label = makeLabel(error, font: Fonts.ui(11), color: Palette.need, lines: 2)
+                label.preferredMaxLayoutWidth = rowWidth
+                add(label, top: 6)
+            }
+            return
+        }
         let quoteHeight = hasMoreDetail ? min(maxBoxHeight, 140) : maxBoxHeight
         let quote = TextBox(TextBox.prose(state.summary), style: .plain, width: rowWidth, maxHeight: quoteHeight)
         textViews.append(quote.textView)
@@ -316,6 +345,49 @@ final class ToastCard {
                         box: TextBox(screen, style: .terminal, width: rowWidth, maxHeight: maxBoxHeight - quoteHeight / 2)),
                 top: 11)
         }
+    }
+
+    private func replyRow() -> NSView {
+        let field = NSTextField()
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.placeholderString = "Reply to \(ProviderInfo.name(state.provider))…"
+        field.font = Fonts.ui(12)
+        field.textColor = Palette.ink
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.isEnabled = !state.chatSending
+        field.lineBreakMode = .byTruncatingTail
+        field.target = self
+        field.action = #selector(submitReply)
+        replyField = field
+
+        let well = wellView(radius: 9)
+        well.addSubview(field)
+        NSLayoutConstraint.activate([
+            field.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 9),
+            field.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -9),
+            field.topAnchor.constraint(equalTo: well.topAnchor, constant: 6),
+            field.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -6),
+        ])
+        well.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let sendTitle = state.chatSending ? "Sending…" : "Send"
+        let send = PillButton(sendTitle, keys: "↩", variant: .primary) { [weak self] in
+            self?.submitReply()
+        }
+        send.alphaValue = state.chatSending ? 0.55 : 1
+        hug(send, .required)
+        let row = hStack([well, send], spacing: 6)
+        row.alignment = .centerY
+        return row
+    }
+
+    @objc private func submitReply() {
+        guard !state.chatSending, let text = replyField?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty
+        else { return }
+        onSendReply(text)
     }
 
     private func section(_ title: String, right: String, box: TextBox) -> NSView {

@@ -43,7 +43,8 @@ final class PanelDemo {
         self.scene = scene
         panel = PanelView(
             onCommand: { [weak self] command in self?.handle(command) },
-            onClose: { [weak self] in self?.close() }
+            onClose: { [weak self] in self?.close() },
+            onSendReply: { text in Log.info("demo: would send inline reply: \(text)") }
         )
         if CommandLine.arguments.contains("--backdrop") {
             panel.backdrop = { DemoBackdrop() }

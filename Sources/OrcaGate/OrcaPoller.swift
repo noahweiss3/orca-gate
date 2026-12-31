@@ -25,6 +25,10 @@ protocol OrcaPollerDelegate: AnyObject {
     /// Whether a blocked terminal agent's screen should be read (false while a hook covers it).
     func poller(_ poller: OrcaPoller, shouldReadScreenOf agent: TrackedAgent) -> Bool
     func poller(_ poller: OrcaPoller, agent: TrackedAgent, screen: String, prompt: ScreenPrompt, handle: String)
+    /// Whether a waiting chat should be read for a pending approval.
+    func poller(_ poller: OrcaPoller, shouldReadApprovalOf agent: TrackedAgent) -> Bool
+    /// The outer nil means the read failed; the inner one, that nothing is pending.
+    func poller(_ poller: OrcaPoller, agent: TrackedAgent, pendingApproval: String??)
 }
 
 @MainActor
@@ -95,6 +99,7 @@ final class OrcaPoller {
             pollRemote(id)
         }
         readScreens()
+        readApprovals()
     }
 
     // MARK: Agent lists
@@ -197,6 +202,31 @@ final class OrcaPoller {
             state: agent.state, hostId: agent.hostId, paneKey: agent.paneKey, title: agent.title,
             workspace: agent.workspace, updatedAt: agent.updatedAt
         )
+    }
+
+    // MARK: Chat approvals
+
+    /// Re-reads waiting chats, since one approval can follow another without the
+    /// agent's state changing. Remote hosts are read less often.
+    private func readApprovals() {
+        let now = Date()
+        for (key, tracked) in agents where tracked.needsPerson && !tracked.isTerminal {
+            let interval = tracked.environment == nil ? screenInterval : remoteInterval
+            guard !reading.contains(key),
+                  now.timeIntervalSince(tracked.lastScreenRead ?? .distantPast) >= interval,
+                  delegate?.poller(self, shouldReadApprovalOf: tracked) ?? false
+            else { continue }
+            agents[key]?.lastScreenRead = now
+            reading.insert(key)
+            Task {
+                defer { reading.remove(key) }
+                let approval = await TerminalBridge.readApproval(
+                    sessionID: tracked.agent.orcaSessionId, environment: tracked.environment
+                )
+                guard let current = agents[key], current.needsPerson else { return }
+                delegate?.poller(self, agent: current, pendingApproval: approval)
+            }
+        }
     }
 
     // MARK: Terminal screens

@@ -20,7 +20,7 @@ final class GateController: OrcaPollerDelegate {
         let isPermission: Bool
         let summary: String
         let detail: String
-        let created = Date()
+        var created = Date()
     }
 
     private(set) var queue = ApprovalQueue()
@@ -29,15 +29,25 @@ final class GateController: OrcaPollerDelegate {
     private var pollerItems: [UUID: PollerItem] = [:]
     private var answering: Set<UUID> = []
     private var lastCurrentID: UUID?
-    /// Dismissed or opened attention items: Orca session id to the prompt shown.
-    /// Hidden until the agent asks something else or stops waiting.
-    private var dismissed: [String: String] = [:]
+    /// Dismissed or opened attention items, kept across restarts. Hidden until the
+    /// agent asks something else or stops waiting.
+    private var dismissed = GateSettings.dismissedPrompts {
+        didSet { if dismissed != oldValue { GateSettings.dismissedPrompts = dismissed } }
+    }
     /// Terminal permission prompts closed from the panel: agent key to prompt summary.
     /// Hidden until that terminal shows a different prompt or the agent stops waiting.
     private var closedScreenPrompts: [String: String] = [:]
     /// Agents whose hook request was handed back to the native prompt from the panel.
     /// The prompt Orca then shows for that request stays off the panel.
     private var releasedToNative: [String: Date] = [:]
+    /// What each waiting chat wants permission for, by agent key. A key with a nil
+    /// value was read and has nothing pending; a missing key has not been read yet.
+    private var approvals: [String: String?] = [:]
+    /// Cached `orca agent read` transcripts keyed by Orca session ID.
+    private var chatTranscripts: [String: String] = [:]
+    private var loadingChats: Set<String> = []
+    private var sendingChats: Set<String> = []
+    private var chatErrors: [String: String] = [:]
     private(set) var pausedUntil: Date?
     /// Docked to the screen edge as a tab, remembered only until the queue empties.
     private var dock = DockState()
@@ -71,6 +81,8 @@ final class GateController: OrcaPollerDelegate {
     var dockStyle: DockStyle = .pill {
         didSet { if dockStyle != oldValue { refresh() } }
     }
+    /// Settings > Open chat threads in a new window. Default: on.
+    var openChatInNewWindow = true
 
     /// All pending items, starting with the current one.
     var pendingItems: [Pending] {
@@ -227,16 +239,22 @@ final class GateController: OrcaPollerDelegate {
     func pollerDidUpdate(_ poller: OrcaPoller) {
         expirePause()
         for (id, hook) in hooks where hook.ownerKey == nil { tryOwn(id) }
+        // Also covers agents that stopped waiting while the app was closed.
+        for tracked in poller.agents.values where !tracked.needsPerson {
+            dismissed.forget(session: tracked.agent.orcaSessionId)
+        }
         guard !isPaused else { return }
 
         let now = Date()
         for tracked in poller.agents.values where tracked.needsPerson && !tracked.isTerminal {
             guard let since = tracked.needsSince, now.timeIntervalSince(since) >= chatGrace,
+                  let approval = approvals[tracked.key],
                   !hooks.values.contains(where: { $0.ownerKey == tracked.key }),
-                  !pollerItems.values.contains(where: { $0.agentKey == tracked.key && $0.summary == Self.prompt(of: tracked) }),
                   !isReleasedToNative(tracked)
             else { continue }
-            addAttention(for: tracked, prompt: Self.prompt(of: tracked), detail: tracked.record.lastMessage ?? "")
+            let prompt = approval ?? Self.prompt(of: tracked)
+            guard !pollerItems.values.contains(where: { $0.agentKey == tracked.key && $0.summary == prompt }) else { continue }
+            addAttention(for: tracked, prompt: prompt, detail: tracked.record.lastMessage ?? "")
         }
         refresh()
     }
@@ -246,9 +264,10 @@ final class GateController: OrcaPollerDelegate {
     }
 
     func poller(_ poller: OrcaPoller, agentDoneWaiting agent: TrackedAgent) {
-        dismissed[agent.agent.orcaSessionId] = nil
+        dismissed.forget(session: agent.agent.orcaSessionId)
         closedScreenPrompts[agent.key] = nil
         releasedToNative[agent.key] = nil
+        approvals[agent.key] = nil
         // Answered in Orca itself: Claude does not always hang up the hook, so drop it here.
         for (id, hook) in hooks where hook.ownerKey == agent.key && hook.request.provider.canBeAnsweredWhileHookIsHeld {
             Log.info("answered in Orca; dropping card: \(hook.request.tool) \(hook.request.summary)")
@@ -296,16 +315,26 @@ final class GateController: OrcaPollerDelegate {
         refresh()
     }
 
+    func poller(_ poller: OrcaPoller, shouldReadApprovalOf agent: TrackedAgent) -> Bool {
+        !isPaused && !hooks.values.contains { $0.ownerKey == agent.key }
+    }
+
+    func poller(_ poller: OrcaPoller, agent: TrackedAgent, pendingApproval: String??) {
+        // A failed read keeps what we knew; a first failed read still lets the card show.
+        let approval = pendingApproval ?? approvals[agent.key] ?? nil
+        if let known = approvals[agent.key], known == approval { return }
+        approvals[agent.key] = .some(approval)
+        if approval != nil { Log.info("chat wants permission: \(agent.agent.title)") }
+        pollerDidUpdate(poller)
+    }
+
     private static func prompt(of tracked: TrackedAgent) -> String {
         tracked.record.lastMessage.flatMap { $0.isEmpty ? nil : $0 } ?? "Waiting for you"
     }
 
     private func addAttention(for agent: TrackedAgent, prompt: String, detail: String) {
         let session = agent.agent.orcaSessionId
-        if let stamp = dismissed[session] {
-            if stamp == prompt { return }
-            dismissed[session] = nil
-        }
+        if dismissed.suppresses(session: session, prompt: prompt) { return }
         if let existing = pollerItems.first(where: { $0.value.agentKey == agent.key }),
            !existing.value.isPermission, existing.value.summary == prompt {
             return
@@ -313,7 +342,11 @@ final class GateController: OrcaPollerDelegate {
         for (id, item) in pollerItems where item.agentKey == agent.key {
             removePollerItem(id)
         }
-        pollerItems[agent.agent.id] = PollerItem(agentKey: agent.key, isPermission: false, summary: prompt, detail: detail)
+        // The card's age is the agent's, not how long ago Orca Gate noticed it.
+        pollerItems[agent.agent.id] = PollerItem(
+            agentKey: agent.key, isPermission: false, summary: prompt, detail: detail,
+            created: OrcaDetails.updatedDate(agent.agent.updatedAt) ?? Date()
+        )
         queue.add(.attention(agent.agent, prompt: prompt))
     }
 
@@ -382,7 +415,9 @@ final class GateController: OrcaPollerDelegate {
         case let .approve(id): answer(id, allow: true)
         case let .deny(id): answer(id, allow: false)
         case .next: queue.next()
-        case .expand: router.expanded = true
+        case .expand:
+            router.expanded = true
+            loadCurrentChatTranscriptIfNeeded()
         case .collapse: router.expanded = false
         case .openThread: openCurrent()
         case let .dismiss(session): dismiss(session: session)
@@ -401,11 +436,57 @@ final class GateController: OrcaPollerDelegate {
     }
 
     /// Drops an attention item without answering; it returns only for a new prompt.
-    private func dismiss(session: String) {
+    private func dismiss(session: String, reason: String = "dismissed") {
         guard let agent = queue.removeAttention(sessionID: session) else { return }
-        dismissed[session] = pollerItems[agent.id]?.summary ?? ""
+        dismissed.add(session: session, prompt: pollerItems[agent.id]?.summary ?? "")
         pollerItems[agent.id] = nil
-        Log.info("dismissed attention item: \(agent.provider.rawValue) \(agent.title)")
+        chatTranscripts[session] = nil
+        chatErrors[session] = nil
+        sendingChats.remove(session)
+        Log.info("\(reason) attention item: \(agent.provider.rawValue) \(agent.title)")
+    }
+
+    private func loadCurrentChatTranscriptIfNeeded() {
+        guard case let .attention(agent, _)? = queue.current,
+              let tracked = poller.agent(withID: agent.id), !tracked.isTerminal
+        else { return }
+        let session = agent.orcaSessionId
+        guard !session.isEmpty, chatTranscripts[session] == nil, !loadingChats.contains(session) else { return }
+        loadingChats.insert(session)
+        let environment = tracked.environment
+        Task {
+            let transcript = await TerminalBridge.readChat(sessionID: session, environment: environment)
+            loadingChats.remove(session)
+            if let transcript {
+                chatTranscripts[session] = transcript
+                refresh()
+            }
+        }
+    }
+
+    /// Sends an inline reply typed into an expanded chat attention card.
+    func sendReply(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              case let .attention(agent, _)? = queue.current,
+              let tracked = poller.agent(withID: agent.id), !tracked.isTerminal
+        else { return }
+        let session = agent.orcaSessionId
+        guard !sendingChats.contains(session) else { return }
+        sendingChats.insert(session)
+        chatErrors[session] = nil
+        refresh()
+        let environment = tracked.environment
+        Task {
+            let ok = await TerminalBridge.sendChat(sessionID: session, environment: environment, text: trimmed)
+            sendingChats.remove(session)
+            if ok {
+                dismiss(session: session, reason: "replied inline to")
+            } else {
+                chatErrors[session] = "Could not send reply. Try again or open the thread."
+            }
+            refresh()
+        }
     }
 
     /// The panel's close button. Attention items are dismissed; hook permissions are
@@ -494,15 +575,26 @@ final class GateController: OrcaPollerDelegate {
                 TerminalBridge.activateOrca()
             }
         case let .attention(agent, _):
-            if let tracked = poller.agent(withID: agent.id) {
+            let tracked = poller.agent(withID: agent.id)
+            if let tracked {
                 openAgent(key: tracked.key)
             } else {
                 TerminalBridge.activateOrca()
             }
+            // A permission card stays until Orca says it was answered: the jump may not
+            // land on the thread, and the card is what shows the pending command.
+            if let tracked, pendingApproval(of: tracked) != nil {
+                Log.info("opened thread, keeping permission card: \(agent.title)")
+                return
+            }
             // The person is on their way to the thread, so the card has done its job.
-            dismiss(session: agent.orcaSessionId)
+            dismiss(session: agent.orcaSessionId, reason: "opened")
             refresh()
         }
+    }
+
+    private func pendingApproval(of tracked: TrackedAgent) -> String? {
+        approvals[tracked.key] ?? nil
     }
 
     private func openAgent(key: String) {
@@ -516,10 +608,14 @@ final class GateController: OrcaPollerDelegate {
                 await TerminalBridge.openThread(handle: handle, environment: tracked.environment)
             }
         } else {
+            let hostName = tracked.environment.map { poller.hostName(for: $0) }
+            let newWindow = openChatInNewWindow
             Task {
                 await TerminalBridge.openWorktree(
                     selector: tracked.record.worktreeSelector,
-                    environment: tracked.environment
+                    environment: tracked.environment,
+                    hostName: hostName,
+                    newWindow: newWindow
                 )
             }
         }
@@ -588,13 +684,19 @@ final class GateController: OrcaPollerDelegate {
             )
         case let .attention(agent, prompt):
             let tracked = poller.agent(withID: agent.id)
+            let isChat = tracked.map { !$0.isTerminal } ?? false
+            let session = agent.orcaSessionId
             return PanelState(
                 kind: .attention, provider: agent.provider.rawValue, workspace: agent.workspace ?? "",
                 host: poller.hostName(for: tracked?.environment), title: agent.title, tool: "",
                 summary: prompt, detail: pollerItems[agent.id]?.detail ?? prompt,
                 count: pendingCount, expanded: router.expanded, hints: hints,
                 cwd: tracked?.record.worktreePath ?? "", since: pollerItems[agent.id]?.created,
-                queued: pendingItems.dropFirst().map(peek(for:)), docked: dock.docked, dockStyle: dockStyle
+                queued: pendingItems.dropFirst().map(peek(for:)), docked: dock.docked, dockStyle: dockStyle,
+                isChat: isChat, chatTranscript: isChat ? chatTranscripts[session] : nil,
+                chatSending: isChat && sendingChats.contains(session),
+                chatError: isChat ? chatErrors[session] : nil,
+                isRequest: isChat && tracked.flatMap(pendingApproval(of:)) == prompt
             )
         }
     }

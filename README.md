@@ -67,13 +67,15 @@ While a request's details are open, <kbd>Esc</kbd> also denies it.
 
 | Agent | How requests reach Orca Gate | Status |
 |---|---|---|
-| Claude Code | Permission hook | Tested in Orca terminals |
+| Claude Code | Permission hook | Tested in Orca terminals and chats |
 | Codex | Permission hook | Tested in Orca terminals |
 | Cursor, Antigravity, Grok, Droid | Reads the prompt on the Orca terminal's screen | Experimental, not yet tested on live prompts |
 
-Questions from any agent Orca reports as waiting also appear as cards. You answer those in the thread.
+Questions from any agent Orca reports as waiting also appear as cards. For Orca chats, expand the card (<kbd>⌥</kbd><kbd>↓</kbd>) to read the latest messages and reply inline right from the card without switching windows.
 
-**Jumping to a thread (<kbd>⌥</kbd><kbd>O</kbd>):** For terminal agents, Orca Gate switches straight to that terminal tab. For Orca chats, it jumps to the agent's worktree and brings Orca to the front — Orca's CLI doesn't yet have a command to focus a specific chat tab.
+When an Orca chat with no Orca Gate hook (such as Cursor) asks permission, the card shows the full command. You still allow or reject it in Orca, which only lets its own desktop and mobile apps answer, so the card has no Allow or Deny. It stays up until you have answered.
+
+**Jumping to a thread (<kbd>⌥</kbd><kbd>O</kbd>):** For terminal agents, Orca Gate switches straight to that terminal tab. For Orca chats, Orca's CLI doesn't yet have a command to focus a specific chat tab; by default, **Open chat threads in a new window** (under **Settings**) opens the agent's worktree in a new Orca window, including for paired remote hosts. Turn it off for best-effort local worktree activation. Orca's CLI can't open folder workspaces, so for those it only brings Orca to the front.
 
 ## No cards showing up?
 
@@ -123,6 +125,7 @@ Orca Gate holds a hook request open until you answer, then sends your decision b
 - **Install hooks** edits `~/.claude/settings.json` and `~/.codex/hooks.json`. It keeps your other hooks and saves a backup next to each file, ending in `.orca-gate-backup`.
 - Both files then contain the token. If you keep them in a git repo, leave it out of your commits.
 - The commands agents ask to run are written to `~/Library/Logs/OrcaGate.log`. The log is trimmed once it passes 1 MB.
+- So dismissed cards stay dismissed after a restart, the app saves their chat IDs and a hash of each message, not the text.
 
 </details>
 
@@ -135,6 +138,7 @@ Both are under **Settings** in the menu bar menu.
 |---|---|
 | When a new request arrives | Stay docked (default) or expand the panel. Applies only while docked. |
 | Dock tab style | Slim pill, edge bump, glass tile (default) or agent strip |
+| Open chat threads in a new window | On (default) opens the chat's worktree in a new Orca window (works for remote hosts too). Off uses best-effort local worktree activation. |
 
 **Pause for 15 min**, in the same menu, sends requests straight to the agents' own prompts.
 

@@ -21,6 +21,22 @@ enum GateSettings {
     private static let tokenKey = "hookToken"
     private static let arrivalKey = "dockArrival"
     private static let dockStyleKey = "dockTabStyle"
+    private static let openChatNewWindowKey = "openChatInNewWindow"
+    private static let dismissedKey = "dismissedPrompts"
+
+    /// Settings > Open chat threads in a new window. Default: on.
+    static var openChatInNewWindow: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: openChatNewWindowKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: openChatNewWindowKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: openChatNewWindowKey) }
+    }
+
+    static var dismissedPrompts: DismissedPrompts {
+        get { DismissedPrompts(data: UserDefaults.standard.data(forKey: dismissedKey)) }
+        set { UserDefaults.standard.set(newValue.data, forKey: dismissedKey) }
+    }
 
     /// Settings > When a new request arrives. Default: stay docked.
     static var arrivalBehavior: DockState.Arrival {
@@ -80,9 +96,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         controller = GateController(poller: poller)
         controller.arrivalBehavior = GateSettings.arrivalBehavior
         controller.dockStyle = GateSettings.dockStyle
+        controller.openChatInNewWindow = GateSettings.openChatInNewWindow
         controller.panel = PanelView(
             onCommand: { [weak self] command in self?.controller.handle(command) },
-            onClose: { [weak self] in self?.controller.closeCurrent() }
+            onClose: { [weak self] in self?.controller.closeCurrent() },
+            onSendReply: { [weak self] text in self?.controller.sendReply(text) }
         )
         controller.hotkeys = Hotkeys { [weak self] command in self?.controller.handle(command) }
         controller.onChange = { [weak self] in self?.updateStatusItem() }
@@ -232,6 +250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             entry.state = controller.dockStyle == style ? .on : .off
             submenu.addItem(entry)
         }
+        submenu.addItem(.separator())
+        let newWindowItem = item("Open chat threads in a new window", #selector(toggleOpenChatNewWindow))
+        newWindowItem.state = controller.openChatInNewWindow ? .on : .off
+        submenu.addItem(newWindowItem)
         let settings = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
         settings.submenu = submenu
         return settings
@@ -267,6 +289,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         GateSettings.dockStyle = style
         controller.dockStyle = style
         Log.info("setting: dock tab style -> \(style.title)")
+    }
+
+    @objc private func toggleOpenChatNewWindow() {
+        let next = !controller.openChatInNewWindow
+        GateSettings.openChatInNewWindow = next
+        controller.openChatInNewWindow = next
+        Log.info("setting: open chat threads in a new window -> \(next)")
     }
 
     @objc private func pause() { controller.pause(minutes: 15) }

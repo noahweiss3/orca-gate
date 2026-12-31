@@ -112,3 +112,22 @@ import Testing
     )
     #expect(pathOnly.worktreeSelector == "path:/Users/me/repos/fallback")
 }
+
+@Test func parsesChatTranscriptFromAgentReadJSON() {
+    let json = Data("""
+        {"ok":true,"result":{"entries":[
+          {"kind":"message","role":"user","text":"First question"},
+          {"kind":"tool","name":"Bash","state":"completed"},
+          {"kind":"message","role":"assistant","text":"Here is what I found."},
+          {"kind":"tool","name":"AskUserQuestion","state":"failed"},
+          {"kind":"question","text":"Which VM should I use?"}
+        ]}}
+        """.utf8)
+    #expect(OrcaDetails.parseChatTranscript(json) == "Assistant: Here is what I found.\n\nQuestion: Which VM should I use?")
+
+    let toolsOnly = Data("""
+        {"ok":true,"result":{"entries":[{"kind":"tool","name":"Bash","state":"completed"}]}}
+        """.utf8)
+    #expect(OrcaDetails.parseChatTranscript(toolsOnly) == nil)
+    #expect(OrcaDetails.parseChatTranscript(Data("{".utf8)) == nil)
+}
